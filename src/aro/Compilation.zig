@@ -141,6 +141,8 @@ cwd: std.Io.Dir,
 diagnostics: *Diagnostics,
 
 sources: std.StringArrayHashMapUnmanaged(Source) = .empty,
+missing_header_paths: std.StringHashMapUnmanaged(void) = .{},
+angle_include_cache: std.StringHashMapUnmanaged(?FindInclude.Result) = .{},
 source_aliases: std.ArrayList(Source) = .empty,
 /// Allocated into `gpa`, but keys are externally managed.
 search_path: std.ArrayList(Include) = .empty,
@@ -233,6 +235,10 @@ pub fn deinit(comp: *Compilation) void {
         gpa.free(source.splice_locs);
     }
     comp.sources.deinit(gpa);
+    freeOwnedKeyMap(&comp.missing_header_paths, gpa);
+    comp.missing_header_paths.deinit(gpa);
+    freeOwnedKeyMap(&comp.angle_include_cache, gpa);
+    comp.angle_include_cache.deinit(gpa);
     comp.source_aliases.deinit(gpa);
     comp.search_path.deinit(gpa);
     comp.embed_dirs.deinit(gpa);
@@ -2066,6 +2072,12 @@ pub fn addSourceFromOwnedBuffer(comp: *Compilation, path: []const u8, buf: [:0]u
     };
 
     comp.sources.putAssumeCapacityNoClobber(duped_path, source);
+    if (comp.missing_header_paths.count() != 0) {
+        if (comp.missing_header_paths.fetchRemove(path)) |kv| {
+            comp.gpa.free(kv.key);
+            comp.clearAngleIncludeCache();
+        }
+    }
     return source;
 }
 
@@ -2122,12 +2134,23 @@ pub fn addSourceFromPath(comp: *Compilation, path: []const u8) !Source {
 /// Caller retains ownership of `path`.
 fn addSourceFromPathExtra(comp: *Compilation, path: []const u8, kind: Source.Kind) !Source {
     if (comp.sources.get(path)) |some| return some;
+    if (comp.missing_header_paths.contains(path)) return error.FileNotFound;
 
     if (mem.findScalar(u8, path, 0) != null) {
         return error.FileNotFound;
     }
 
-    const file = try comp.cwd.openFile(comp.io, path, .{});
+    const file = comp.cwd.openFile(comp.io, path, .{}) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir => {
+            const duped = try comp.gpa.dupe(u8, path);
+            comp.missing_header_paths.put(comp.gpa, duped, {}) catch |put_err| {
+                comp.gpa.free(duped);
+                return put_err;
+            };
+            return err;
+        },
+        else => return err,
+    };
     defer file.close(comp.io);
     return comp.addSourceFromFile(file, path, kind);
 }
@@ -2147,9 +2170,20 @@ pub fn addSourceAlias(comp: *Compilation, source: Source.Id, new_path: []const u
     return aliased_source.id;
 }
 
+fn freeOwnedKeyMap(map: anytype, gpa: Allocator) void {
+    var it = map.keyIterator();
+    while (it.next()) |key| gpa.free(key.*);
+}
+
+fn clearAngleIncludeCache(comp: *Compilation) void {
+    freeOwnedKeyMap(&comp.angle_include_cache, comp.gpa);
+    comp.angle_include_cache.clearRetainingCapacity();
+}
+
 // Sort and deduplicate a list of includes into a search path.
 pub fn initSearchPath(comp: *Compilation, includes: []const Include, verbose: bool) !void {
     comp.search_path.clearRetainingCapacity();
+    comp.clearAngleIncludeCache();
 
     for (includes) |include| {
         if (include.kind == .quote) {
@@ -2311,16 +2345,41 @@ const FindInclude = struct {
         used_ms_search_rule: bool,
     };
 
+    const SearchStrat = union(enum) {
+        allow_same_dir: []const u8,
+        only_search,
+        only_search_after_dir: []const u8,
+    };
+
     fn run(
         comp: *Compilation,
         include_path: []const u8,
         includer_source: Source,
         include_type: IncludeType,
-        search_strat: union(enum) {
-            allow_same_dir: []const u8,
-            only_search,
-            only_search_after_dir: []const u8,
-        },
+        search_strat: SearchStrat,
+    ) Allocator.Error!?Result {
+        const cacheable_angle = !std.fs.path.isAbsolute(include_path) and
+            include_type == .angle_brackets and
+            search_strat == .only_search and
+            includer_source.umbrella_framework_path == null;
+        if (cacheable_angle) {
+            if (comp.angle_include_cache.get(include_path)) |cached| return cached;
+        }
+        const res = try runUncached(comp, include_path, includer_source, include_type, search_strat);
+        if (cacheable_angle) {
+            const duped = try comp.gpa.dupe(u8, include_path);
+            errdefer comp.gpa.free(duped);
+            try comp.angle_include_cache.put(comp.gpa, duped, res);
+        }
+        return res;
+    }
+
+    fn runUncached(
+        comp: *Compilation,
+        include_path: []const u8,
+        includer_source: Source,
+        include_type: IncludeType,
+        search_strat: SearchStrat,
     ) Allocator.Error!?Result {
         var find: FindInclude = .{
             .comp = comp,
@@ -2884,4 +2943,43 @@ test "ignore BOM at beginning of file" {
     try Test.run(BOM[0..2] ++ "x");
     try Test.run(BOM[1..] ++ "x");
     try Test.run(BOM[2..] ++ "x");
+}
+
+test "include lookup and negative path caching" {
+    const Test = struct {
+        fn run(allocator: mem.Allocator) !void {
+            var comp = try Compilation.init(.{
+                .gpa = allocator,
+                .arena = undefined,
+                .io = std.testing.io,
+                .diagnostics = undefined,
+                .environ_map = null,
+                .add_default_pragma_handlers = false,
+            });
+            defer comp.deinit();
+
+            const root_src = try comp.addSourceFromBuffer("main.c", "");
+            try comp.search_path.append(allocator, .{ .path = "__nonexistent_inc_dir_a__", .kind = .system });
+            try comp.search_path.append(allocator, .{ .path = "__nonexistent_inc_dir_b__", .kind = .system });
+
+            // Missing angle include caches misses in both caches cleanly.
+            try std.testing.expect(try FindInclude.run(&comp, "missing.h", root_src, .angle_brackets, .only_search) == null);
+            try std.testing.expectEqual(@as(usize, 2), comp.missing_header_paths.count());
+            try std.testing.expectEqual(@as(usize, 1), comp.angle_include_cache.count());
+            try std.testing.expect(try FindInclude.run(&comp, "missing.h", root_src, .angle_brackets, .only_search) == null);
+
+            // Populating one of the probed paths clears both caches for that entry.
+            const resolved = try std.fs.path.resolve(allocator, &.{ "__nonexistent_inc_dir_b__", "missing.h" });
+            defer allocator.free(resolved);
+            _ = try comp.addSourceFromBuffer(resolved, "int ok;\n");
+            try std.testing.expectEqual(@as(usize, 1), comp.missing_header_paths.count());
+            try std.testing.expectEqual(@as(usize, 0), comp.angle_include_cache.count());
+
+            const found = (try FindInclude.run(&comp, "missing.h", root_src, .angle_brackets, .only_search)).?;
+            try std.testing.expectEqualStrings(resolved, comp.getSource(found.source).path);
+            try std.testing.expectEqual(@as(usize, 1), comp.angle_include_cache.count());
+        }
+    };
+
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Test.run, .{});
 }
