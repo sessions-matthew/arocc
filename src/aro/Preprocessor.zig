@@ -2235,8 +2235,7 @@ fn expandFuncMacro(
         try tok.addExpansionLocation(gpa, &.{macro_tok.loc});
         try tok.addExpansionLocation(gpa, macro_expansion_locs);
         if (tok.id.shouldTrackHideset(.func)) {
-            const new_hideset = try pp.hideset.@"union"(pp.hideset.get(tok.loc), hideset);
-            try pp.hideset.put(tok.loc, new_hideset);
+            tok.hideset = try pp.hideset.@"union"(tok.hideset, hideset);
         }
     }
 
@@ -2496,7 +2495,7 @@ fn expandMacroExhaustive(
                 idx += 1;
                 continue;
             };
-            const macro_hidelist = pp.hideset.get(macro_tok.loc);
+            const macro_hidelist = macro_tok.hideset;
             if (pp.hideset.contains(macro_hidelist, expanded)) {
                 idx += 1;
                 continue;
@@ -2535,7 +2534,7 @@ fn expandMacroExhaustive(
                         }
                         args.deinit(gpa);
                     }
-                    const r_paren_hidelist = pp.hideset.get(r_paren.loc);
+                    const r_paren_hidelist = r_paren.hideset;
                     var hs: Hideset.Index = if (macro_tok.flags.is_macro_arg)
                         .none
                     else
@@ -2614,8 +2613,7 @@ fn expandMacroExhaustive(
                         try tok.addExpansionLocation(gpa, macro_expansion_locs);
 
                         if (tok.id.shouldTrackHideset(.obj)) {
-                            const new_hideset = try pp.hideset.@"union"(pp.hideset.get(tok.loc), hs);
-                            try pp.hideset.put(tok.loc, new_hideset);
+                            tok.hideset = try pp.hideset.@"union"(tok.hideset, hs);
                         }
 
                         if (tok.id == .keyword_defined and eval_ctx == .expr) {
@@ -2853,7 +2851,7 @@ fn pasteTokens(pp: *Preprocessor, lhs_toks: *ExpandBuf, rhs_toks: []const TokenW
     else
         pasted_token.id;
 
-    const hideset = try pp.hideset.intersection(pp.hideset.get(lhs.loc), pp.hideset.get(rhs.loc));
+    const hideset = try pp.hideset.intersection(lhs.hideset, rhs.hideset);
     const generated_token = try pp.makeGeneratedTokenExtra(start, pasted_id, lhs, hideset, lhs.flags.is_macro_arg or rhs.flags.is_macro_arg);
     try lhs_toks.append(gpa, generated_token);
 
@@ -2871,17 +2869,16 @@ fn makeGeneratedTokenExtra(pp: *Preprocessor, start: usize, id: Token.Id, source
         .id = .generated,
         .byte_offset = @intCast(start),
         .line = pp.generated_line,
-    }, .flags = .{ .is_macro_arg = is_macro_arg } };
+    }, .hideset = hideset, .flags = .{ .is_macro_arg = is_macro_arg } };
     pp.generated_line += 1;
     try pasted_token.addExpansionLocation(gpa, &.{source.loc});
     try pasted_token.addExpansionLocation(gpa, source.expansionSlice());
-    try pp.hideset.put(pasted_token.loc, hideset);
 
     return pasted_token;
 }
 
 fn makeGeneratedToken(pp: *Preprocessor, start: usize, id: Token.Id, source: TokenWithExpansionLocs) !TokenWithExpansionLocs {
-    return pp.makeGeneratedTokenExtra(start, id, source, pp.hideset.get(source.loc), false);
+    return pp.makeGeneratedTokenExtra(start, id, source, source.hideset, false);
 }
 
 /// Defines a new macro and warns if it is a duplicate

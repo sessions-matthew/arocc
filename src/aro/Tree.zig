@@ -6,6 +6,7 @@ const Attribute = @import("Attribute.zig");
 const CodeGen = @import("CodeGen.zig");
 const Compilation = @import("Compilation.zig");
 const Diagnostics = @import("Diagnostics.zig");
+const Hideset = @import("Hideset.zig");
 const Source = @import("Source.zig");
 const Tokenizer = @import("Tokenizer.zig");
 const QualType = @import("TypeStore.zig").QualType;
@@ -99,6 +100,7 @@ pub const TokenWithExpansionLocs = struct {
     /// If it is generated then there is guaranteed to be at least one
     /// expansion location.
     loc: Source.Location,
+    hideset: Hideset.Index = .none,
     expansion_locs: ?[*]Source.Location = null,
 
     pub fn expansionSlice(tok: TokenWithExpansionLocs) []const Source.Location {

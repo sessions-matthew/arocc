@@ -1,9 +1,9 @@
 //! A hideset is a linked list (implemented as an array so that elements are identified by 4-byte indices)
 //! of the set of identifiers from which a token was expanded.
 //! During macro expansion, if a token would otherwise be expanded, but its hideset contains
-//! the token itself, then it is not expanded
-//! Most tokens have an empty hideset, and the hideset is not needed once expansion is complete,
-//! so we use a hash map to store them instead of directly storing them with the token.
+//! the token itself, then it is not expanded.
+//! Each token tracks its own `Hideset.Index` handle so distinct expansions of the same macro body
+//! token do not alias via source location.
 //! The C standard underspecifies the algorithm for updating a token's hideset;
 //! we use the one here: https://www.spinellis.gr/blog/20060626/cpp.algo.pdf
 
@@ -41,7 +41,6 @@ pub const Index = enum(u32) {
     _,
 };
 
-map: std.AutoHashMapUnmanaged(Identifier, Index) = .{},
 /// Used for computing union/intersection of two lists; stored here so that allocations can be retained
 /// until hideset is deinit'ed
 tmp_map: std.AutoHashMapUnmanaged(Identifier, void) = .{},
@@ -67,18 +66,15 @@ const Iterator = struct {
 };
 
 pub fn deinit(self: *Hideset) void {
-    self.map.deinit(self.comp.gpa);
     self.tmp_map.deinit(self.comp.gpa);
     self.linked_list.deinit(self.comp.gpa);
 }
 
 pub fn clearRetainingCapacity(self: *Hideset) void {
     self.linked_list.shrinkRetainingCapacity(0);
-    self.map.clearRetainingCapacity();
 }
 
 pub fn clearAndFree(self: *Hideset) void {
-    self.map.clearAndFree(self.comp.gpa);
     self.tmp_map.clearAndFree(self.comp.gpa);
     self.linked_list.shrinkAndFree(self.comp.gpa, 0);
 }
@@ -89,14 +85,6 @@ fn iterator(self: *const Hideset, idx: Index) Iterator {
         .slice = self.linked_list.slice(),
         .i = idx,
     };
-}
-
-pub fn get(self: *const Hideset, loc: Source.Location) Index {
-    return self.map.get(Identifier.fromLocation(loc)) orelse .none;
-}
-
-pub fn put(self: *Hideset, loc: Source.Location, value: Index) !void {
-    try self.map.put(self.comp.gpa, Identifier.fromLocation(loc), value);
 }
 
 fn ensureUnusedCapacity(self: *Hideset, new_size: usize) !void {
