@@ -13,10 +13,10 @@ pub const Component = union(enum) {
 };
 
 pub const ComponentIterator = struct {
-    str: [*:0]const u8,
+    str: []const u8,
     idx: usize,
 
-    pub fn init(str: [*:0]const u8) ComponentIterator {
+    pub fn init(str: []const u8) ComponentIterator {
         return .{
             .str = str,
             .idx = 0,
@@ -30,14 +30,14 @@ pub const ComponentIterator = struct {
     }
 
     pub fn next(self: *ComponentIterator) ?Component {
+        if (self.idx >= self.str.len) return null;
         const c = self.str[self.idx];
-        if (c == 0) return null;
         self.idx += 1;
         switch (c) {
             'L' => {
-                if (self.str[self.idx] != 'L') return .{ .prefix = .L };
+                if (self.idx >= self.str.len or self.str[self.idx] != 'L') return .{ .prefix = .L };
                 self.idx += 1;
-                if (self.str[self.idx] != 'L') return .{ .prefix = .LL };
+                if (self.idx >= self.str.len or self.str[self.idx] != 'L') return .{ .prefix = .LL };
                 self.idx += 1;
                 return .{ .prefix = .LLL };
             },
@@ -46,7 +46,7 @@ pub const ComponentIterator = struct {
             'N' => return .{ .prefix = .N },
             'O' => return .{ .prefix = .O },
             'S' => {
-                if (self.str[self.idx] == 'J') {
+                if (self.idx < self.str.len and self.str[self.idx] == 'J') {
                     self.idx += 1;
                     return .{ .spec = .SJ };
                 }
@@ -73,7 +73,7 @@ pub const ComponentIterator = struct {
             'A' => return .{ .spec = .A },
             'V', 'q', 'E' => {
                 const start = self.idx;
-                while (std.ascii.isDigit(self.str[self.idx])) : (self.idx += 1) {}
+                while (self.idx < self.str.len and std.ascii.isDigit(self.str[self.idx])) : (self.idx += 1) {}
                 const count = std.fmt.parseUnsigned(u32, self.str[start..self.idx], 10) catch unreachable;
                 return switch (c) {
                     'V' => .{ .spec = .{ .V = count } },
@@ -101,12 +101,12 @@ pub const ComponentIterator = struct {
             'p' => return .{ .spec = .p },
             '.' => {
                 // can only appear at end of param string; indicates varargs function
-                std.debug.assert(self.str[self.idx] == 0);
+                std.debug.assert(self.idx == self.str.len);
                 return null;
             },
 
             '*' => {
-                if (std.ascii.isDigit(self.str[self.idx])) {
+                if (self.idx < self.str.len and std.ascii.isDigit(self.str[self.idx])) {
                     defer self.idx += 1;
                     const addr_space = self.str[self.idx] - '0';
                     return .{ .suffix = .{ .@"*" = addr_space } };
@@ -133,13 +133,13 @@ pub const ComponentIterator = struct {
 };
 
 pub const TypeIterator = struct {
-    param_str: [*:0]const u8,
+    param_str: []const u8,
     prefix: [4]Prefix,
     spec: Spec,
     suffix: [4]Suffix,
     idx: usize,
 
-    pub fn init(param_str: [*:0]const u8) TypeIterator {
+    pub fn init(param_str: []const u8) TypeIterator {
         return .{
             .param_str = param_str,
             .prefix = undefined,

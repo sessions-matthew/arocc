@@ -111,7 +111,6 @@ pub const Attributes = packed struct {
     const_evaluable: bool = false,
 };
 
-pub fn isVarArgs(param_str: [*:0]const u8) bool {
-    const slice = std.mem.sliceTo(param_str, 0);
-    return slice[slice.len - 1] == '.';
+pub fn isVarArgs(param_str: []const u8) bool {
+    return param_str.len > 0 and param_str[param_str.len - 1] == '.';
 }
