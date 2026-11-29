@@ -25,6 +25,12 @@
 #error "__ARM_ACLE is not 200"
 #endif
 
+#ifndef __ARM_PCS
+#error "__ARM_PCS not defined"
+#elif __ARM_PCS != 1
+#error "__ARM_PCS is not 1"
+#endif
+
 /** manifest:
 expand_error
 args = --target=arm-linux-gnueabi --emulate=clang

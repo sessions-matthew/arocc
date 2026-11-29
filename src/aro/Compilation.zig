@@ -1092,6 +1092,10 @@ fn generateSystemDefines(comp: *Compilation, w: *Io.Writer) !void {
                 try w.print("#define __ARM_NEON_FP 0x{x}\n", .{neon_fp.int()});
             }
 
+            if (!target.os.tag.isDarwin()) {
+                try define(w, "__ARM_PCS");
+            }
+
             if (float_abi == .hard) {
                 try define(w, "__ARM_PCS_VFP");
             }
