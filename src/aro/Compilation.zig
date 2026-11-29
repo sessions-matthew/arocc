@@ -900,6 +900,32 @@ fn generateSystemDefines(comp: *Compilation, w: *Io.Writer) !void {
             try define(w, "__ARM_32BIT_STATE");
             try define(w, "__APCS_32__");
             try define(w, "__VFP_FP__");
+            const has_vfp = std.Target.arm.featureSetHasAny(target.cpu.features, .{
+                .vfp2,       .vfp2sp,
+                .vfp3,       .vfp3d16,
+                .vfp3sp,     .vfp3d16sp,
+                .vfp4,       .vfp4d16,
+                .vfp4sp,     .vfp4d16sp,
+                .fp_armv8,   .fp_armv8d16,
+                .fp_armv8sp, .fp_armv8d16sp,
+                .neon,       .mve_fp,
+            });
+            if (!target.os.tag.isDarwin()) {
+                try define(w, "__ARM_PCS");
+            }
+            const is_soft_float_abi = target.abi.float() == .soft or target.cpu.has(.arm, .soft_float);
+            const is_hard_float_abi = switch (target.abi) {
+                .eabihf, .gnueabihf, .musleabihf => !target.cpu.has(.arm, .soft_float),
+                else => switch (target.os.tag) {
+                    .watchos, .windows, .fuchsia => !is_soft_float_abi,
+                    else => false,
+                },
+            };
+            if (is_hard_float_abi) {
+                try define(w, "__ARM_PCS_VFP");
+            } else if (is_soft_float_abi or !has_vfp) {
+                try define(w, "__SOFTFP__");
+            }
             try define(w, "__ARM_FP16_ARGS");
             try define(w, "__ARM_FP16_FORMAT_IEEE");
 
