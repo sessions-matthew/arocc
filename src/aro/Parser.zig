@@ -4776,6 +4776,12 @@ fn designation(p: *Parser, il: *InitList, init_qt: QualType, index_list: *IndexL
     return true;
 }
 
+fn nextInitializableFieldIndex(fields: []const Type.Record.Field, start: u64) u64 {
+    var i = start;
+    while (i < fields.len and fields[@intCast(i)].name_tok == 0 and fields[@intCast(i)].bit_width != .null) : (i += 1) {}
+    return i;
+}
+
 /// Returns true if the item was filled.
 fn findScalarInitializer(
     p: *Parser,
@@ -4917,14 +4923,16 @@ fn findScalarInitializer(
                 return true;
             }
 
-            if (il.node != .null or index >= struct_ty.fields.len) {
+            const cur_index = nextInitializableFieldIndex(struct_ty.fields, index);
+            if (il.node != .null or cur_index >= struct_ty.fields.len) {
                 if (!warned_excess.*) try p.err(first_tok, .excess_struct_init, .{});
                 warned_excess.* = true;
                 return true;
             }
+            index_list.items[index_list_top] = cur_index;
 
-            const field = struct_ty.fields[@intCast(index)];
-            const field_il = try il.find(gpa, index);
+            const field = struct_ty.fields[@intCast(cur_index)];
+            const field_il = try il.find(gpa, cur_index);
             if (try p.setInitializerIfEqual(field_il, field.qt, first_tok, res) or
                 try p.findScalarInitializer(
                     field_il,
@@ -4936,7 +4944,7 @@ fn findScalarInitializer(
                     index_list_top + 1,
                 ))
             {
-                const new_index = index + 1;
+                const new_index = nextInitializableFieldIndex(struct_ty.fields, cur_index + 1);
                 index_list.items[index_list_top] = new_index;
                 index_list.items.len = index_list_top + 1;
                 return new_index >= struct_ty.fields.len;
@@ -4950,16 +4958,18 @@ fn findScalarInitializer(
                 return true;
             }
 
-            if (il.node != .null or il.list.items.len > 1 or
-                (il.list.items.len == 1 and il.list.items[0].index != index))
+            const cur_index = nextInitializableFieldIndex(union_ty.fields, index);
+            if (il.node != .null or il.list.items.len > 1 or cur_index >= union_ty.fields.len or
+                (il.list.items.len == 1 and il.list.items[0].index != cur_index))
             {
                 if (!warned_excess.*) try p.err(first_tok, .excess_union_init, .{});
                 warned_excess.* = true;
                 return true;
             }
+            index_list.items[index_list_top] = cur_index;
 
-            const field = union_ty.fields[@intCast(index)];
-            const field_il = try il.find(gpa, index);
+            const field = union_ty.fields[@intCast(cur_index)];
+            const field_il = try il.find(gpa, cur_index);
             if (try p.setInitializerIfEqual(field_il, field.qt, first_tok, res) or
                 try p.findScalarInitializer(
                     field_il,
@@ -4971,7 +4981,7 @@ fn findScalarInitializer(
                     index_list_top + 1,
                 ))
             {
-                const new_index = index + 1;
+                const new_index = nextInitializableFieldIndex(union_ty.fields, cur_index + 1);
                 index_list.items[index_list_top] = new_index;
                 index_list.items.len = index_list_top + 1;
             }
@@ -5043,22 +5053,26 @@ fn findBracedInitializer(
         .@"struct" => |struct_ty| {
             if (il.node != .null) return null;
 
-            if (index < struct_ty.fields.len) {
-                index_list.items[0] = index + 1;
+            const cur_index = nextInitializableFieldIndex(struct_ty.fields, index);
+            if (cur_index < struct_ty.fields.len) {
+                index_list.items[0] = nextInitializableFieldIndex(struct_ty.fields, cur_index + 1);
                 index_list.items.len = 1;
-                const field_qt = struct_ty.fields[@intCast(index)].qt;
-                return .{ .il = try il.find(gpa, index), .qt = field_qt };
+                const field_qt = struct_ty.fields[@intCast(cur_index)].qt;
+                return .{ .il = try il.find(gpa, cur_index), .qt = field_qt };
             }
         },
         .@"union" => |union_ty| {
             if (il.node != .null) return null;
             if (union_ty.fields.len == 0) return null;
 
-            if (index < union_ty.fields.len) {
-                index_list.items[0] = index + 1;
+            const cur_index = nextInitializableFieldIndex(union_ty.fields, index);
+            if (cur_index < union_ty.fields.len and
+                (il.list.items.len == 0 or (il.list.items.len == 1 and il.list.items[0].index == cur_index)))
+            {
+                index_list.items[0] = nextInitializableFieldIndex(union_ty.fields, cur_index + 1);
                 index_list.items.len = 1;
-                const field_qt = union_ty.fields[@intCast(index)].qt;
-                return .{ .il = try il.find(gpa, index), .qt = field_qt };
+                const field_qt = union_ty.fields[@intCast(cur_index)].qt;
+                return .{ .il = try il.find(gpa, cur_index), .qt = field_qt };
             }
         },
         else => {
